@@ -1,0 +1,14 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { classifyPaymentEvent } from '../src/stripe-payment-classifier.mjs';
+const engagement={id:'eng_demo',objectIds:['cs_demo','in_demo'],currency:'usd'};
+const event=(type,object,livemode=false)=>({id:'evt_demo',type,livemode,data:{object}});
+const options={livemode:false,engagement,confirmedState:'paid'};
+test('positive mapped paid checkout records payment only',()=>assert.equal(classifyPaymentEvent(event('checkout.session.completed',{id:'cs_demo',amount_total:49700,payment_status:'paid',currency:'usd'}),options).action,'record-payment'));
+test('unpaid checkout cannot record payment',()=>assert.equal(classifyPaymentEvent(event('checkout.session.completed',{id:'cs_demo',amount_total:49700,payment_status:'unpaid',currency:'usd'}),options).action,'reconcile'));
+test('zero-dollar legacy invoice is not paid revenue',()=>assert.equal(classifyPaymentEvent(event('invoice.paid',{id:'in_demo',amount_paid:0,status:'paid',currency:'usd'}),options).action,'reconcile'));
+test('unmapped payment cannot record payment',()=>assert.equal(classifyPaymentEvent(event('invoice.paid',{id:'in_other',amount_paid:49700,status:'paid',currency:'usd'}),options).action,'reconcile'));
+test('live event cannot enter sandbox',()=>assert.equal(classifyPaymentEvent(event('invoice.paid',{id:'in_demo'},true),options).action,'ignore'));
+test('unverified authoritative state cannot record payment',()=>assert.equal(classifyPaymentEvent(event('invoice.paid',{id:'in_demo',amount_paid:49700,status:'paid',currency:'usd'}),{...options,confirmedState:undefined}).action,'reconcile'));
+test('subscription changes do not provision',()=>assert.equal(classifyPaymentEvent(event('customer.subscription.updated',{id:'in_demo'}),options).action,'reconcile'));
+test('failed invoice requires review',()=>assert.equal(classifyPaymentEvent(event('invoice.payment_failed',{id:'in_demo'}),options).action,'review'));
