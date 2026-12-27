@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type ServerResponse } from "node:http";
 
 export const ELIGIBILITY_SCOPE = "lead-eligibility:read";
@@ -31,11 +31,19 @@ type Dependencies = {
   matches: (organizationId: string, candidate: Candidate) => Promise<MatchFlags>;
   limit: (key: string) => boolean;
   bootstrapToken: string;
+  configuredHash?: string;
+  lookupConfiguredOrganization?: () => Promise<string | null>;
   reply: (res: ServerResponse, status: number, body: unknown) => void;
 };
 
 export function hashEligibilityToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
+}
+
+/** Compare only valid SHA-256 hex digests in constant time. No raw credential is stored by Core. */
+export function matchesConfiguredEligibilityHash(actual: string, configured: string): boolean {
+  if (!/^[0-9a-f]{64}$/.test(actual) || !/^[0-9a-f]{64}$/.test(configured)) return false;
+  return timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(configured, "hex"));
 }
 
 export function isEligibilityScoped(scopes: unknown): boolean {
@@ -119,16 +127,24 @@ export async function handleEligibility(req: IncomingMessage, res: ServerRespons
   const hash = hashEligibilityToken(token);
   if (!deps.limit("eligibility:key:" + hash)) return deps.reply(res, 429, { error: "Rate limit exceeded" });
   // Bootstrap and any multi-purpose credentials are deliberately denied.
-  if (deps.bootstrapToken && hashEligibilityToken(deps.bootstrapToken) === hash) {
+  if (deps.bootstrapToken && matchesConfiguredEligibilityHash(hash, hashEligibilityToken(deps.bootstrapToken))) {
     return deps.reply(res, 401, { error: "Unauthorized" });
   }
   try {
-    const key = await deps.lookupKey(hash);
-    if (!key || key.status !== "active" || !key.organizationId || !isDedicatedScope(key.scopes)) {
-      return deps.reply(res, 401, { error: "Unauthorized" });
+    let organizationId: string | null = null;
+    // A dedicated configured hash is an optional alternative to inserting an ApiKey
+    // row. Its only allowed organization is resolved server-side; it is never upserted.
+    if (matchesConfiguredEligibilityHash(hash, deps.configuredHash || "")) {
+      organizationId = await deps.lookupConfiguredOrganization?.() || null;
+    } else {
+      const key = await deps.lookupKey(hash);
+      if (key?.status === "active" && key.organizationId && isDedicatedScope(key.scopes)) {
+        organizationId = key.organizationId;
+      }
     }
+    if (!organizationId) return deps.reply(res, 401, { error: "Unauthorized" });
     const candidate = await readCandidate(req);
-    const flags = await deps.matches(key.organizationId, candidate);
+    const flags = await deps.matches(organizationId, candidate);
     if (!flags || !["suppressed", "knownCompany", "knownContact", "knownLead", "priorOutreach"].every(
       key => typeof flags[key as keyof MatchFlags] === "boolean",
     )) throw new Error("Incomplete eligibility result");

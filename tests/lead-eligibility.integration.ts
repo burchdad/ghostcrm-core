@@ -12,9 +12,10 @@ if (url.protocol !== "postgresql:" || url.hostname !== "127.0.0.1" || url.port !
 const prisma = new PrismaClient({ datasourceUrl: url.toString() });
 const token = "synthetic-ci-read-scope-token-00000000000000000000000";
 const legacyToken = "synthetic-ci-legacy-scope-token-0000000000000000000";
+const configuredToken = "synthetic-ci-configured-scope-token-000000000000000";
 
 test("full server and PostgreSQL: scoped read, normalized matching, cross-org isolation, and zero writes", async t => {
-  const org = await prisma.organization.create({ data: { slug: "fixture-a", name: "Fixture A" } });
+  const org = await prisma.organization.create({ data: { slug: "ghost-ai-solutions", name: "Fixture A" } });
   const other = await prisma.organization.create({ data: { slug: "fixture-b", name: "Fixture B" } });
   const key = await prisma.apiKey.create({ data: { organizationId: org.id, keyHash: hashEligibilityToken(token), scopes: [ELIGIBILITY_SCOPE], name: "CI eligibility only" } });
   await prisma.apiKey.create({ data: { organizationId: org.id, keyHash: hashEligibilityToken(legacyToken), scopes: ["leads:read"], name: "CI legacy" } });
@@ -34,7 +35,7 @@ test("full server and PostgreSQL: scoped read, normalized matching, cross-org is
 
   const baseline = await prisma.$transaction([prisma.company.count(), prisma.contact.count(), prisma.lead.count(), prisma.interaction.count(), prisma.suppressionRecord.count(), prisma.auditEvent.count(), prisma.apiKey.count()]);
   const server = spawn(process.execPath, ["dist/src/server.js"], {
-    env: { ...process.env, DATABASE_URL: url.toString(), PORT: "18080", GHOSTCRM_CORE_API_KEY: "" },
+    env: { ...process.env, DATABASE_URL: url.toString(), PORT: "18080", GHOSTCRM_CORE_API_KEY: "", GHOSTCRM_ELIGIBILITY_KEY_HASH: hashEligibilityToken(configuredToken) },
     stdio: "ignore",
   });
   t.after(async () => { server.kill(); await prisma.$disconnect(); });
@@ -54,6 +55,9 @@ test("full server and PostgreSQL: scoped read, normalized matching, cross-org is
   assert.equal(found.code, 200);
   assert.deepEqual(found.json.match, { suppressed: false, knownCompany: true, knownContact: true, knownLead: true, priorOutreach: true });
   assert.equal(found.json.status, "hold");
+  const configuredFound = await query({ email: "prospect@example.test", company: "Example LLC", domain: "example.test", phone: "903-555-0123" }, configuredToken);
+  assert.equal(configuredFound.code,200);
+  assert.deepEqual(configuredFound.json,found.json);
   const phone = await query({ email: "new@test.invalid", company: "New Inc", phone: "(903) 555-0123" });
   assert.equal(phone.json.match.knownContact, true);
   const domain = await query({ email: "new@test.invalid", domain: "example.test" });
@@ -79,6 +83,7 @@ test("full server and PostgreSQL: scoped read, normalized matching, cross-org is
   ]) {
     const init = { method, headers: { authorization: "Bearer " + token, "content-type": "application/json" }, ...(method === "GET" ? {} : { body: "{}" }) };
     assert.equal((await fetch(base + path, init)).status, 401);
+    assert.equal((await fetch(base + path, { ...init, headers: { ...init.headers, authorization: "Bearer " + configuredToken } })).status, 401);
   }
   // Compare row counts and credential metadata before and after: the new route never writes.
   assert.deepEqual(await prisma.$transaction([prisma.company.count(), prisma.contact.count(), prisma.lead.count(), prisma.interaction.count(), prisma.suppressionRecord.count(), prisma.auditEvent.count(), prisma.apiKey.count()]), baseline);
