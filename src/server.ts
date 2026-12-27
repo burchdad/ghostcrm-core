@@ -2,6 +2,8 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { URL } from "node:url";
 import { PrismaClient, type Lead, type Prisma } from "@prisma/client";
+import { ELIGIBILITY_PATH, handleEligibility, isEligibilityScoped } from "./lead-eligibility.js";
+import { findEligibilityMatches } from "./lead-eligibility-db.js";
 
 const prisma = new PrismaClient();
 const port = Number(process.env.PORT || 8080);
@@ -112,7 +114,7 @@ async function authenticate(req: IncomingMessage): Promise<AuthedContext | null>
   }
 
   const apiKey = await prisma.apiKey.findUnique({ where: { keyHash: tokenHash } });
-  if (!apiKey || apiKey.status !== "active" || !apiKey.organizationId) return null;
+  if (!apiKey || apiKey.status !== "active" || !apiKey.organizationId || isEligibilityScoped(apiKey.scopes)) return null;
   await prisma.apiKey.update({ where: { id: apiKey.id }, data: { lastUsedAt: new Date() } });
   return { organizationId: apiKey.organizationId, actor: apiKey.name, keyHash: tokenHash };
 }
@@ -348,6 +350,19 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     if (req.method === "GET" && url.pathname === "/health") {
       await prisma.$queryRaw`SELECT 1`;
       return json(res, 200, { ok: true, service: "ghostcrm-core", time: new Date().toISOString() });
+    }
+
+    if (url.pathname === ELIGIBILITY_PATH) {
+      return handleEligibility(req, res, {
+        lookupKey: (hash) => prisma.apiKey.findUnique({
+          where: { keyHash: hash },
+          select: { organizationId: true, scopes: true, status: true },
+        }),
+        matches: (org, candidate) => findEligibilityMatches(prisma, org, candidate),
+        limit: rateLimit,
+        bootstrapToken: process.env.GHOSTCRM_CORE_API_KEY || "",
+        reply: json,
+      });
     }
 
     const auth = await requireAuth(req, res);
