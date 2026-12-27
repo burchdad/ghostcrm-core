@@ -1,0 +1,43 @@
+name: Lead eligibility review
+on:
+  push:
+    branches: [ghostcrm-eligibility-read]
+  pull_request:
+    paths:
+      - 'src/lead-eligibility*'
+      - 'src/server.ts'
+      - 'tests/lead-eligibility*'
+      - '.github/workflows/lead-eligibility.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: ghostcrm_eligibility_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:fixture-only@127.0.0.1:5432/ghostcrm_eligibility_test
+      GHOSTCRM_ELIGIBILITY_TEST_DATABASE_URL: postgresql://postgres:fixture-only@127.0.0.1:5432/ghostcrm_eligibility_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - run: npm run db:generate
+      - run: npm run type-check
+      - run: npm run build
+      - run: node --import tsx --test tests/lead-eligibility.test.ts
+      - run: npx prisma db push --skip-generate
+      - run: node --import tsx --test tests/lead-eligibility.integration.ts

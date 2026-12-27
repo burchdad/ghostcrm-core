@@ -113,3 +113,27 @@ GHOSTCRM_ORGANIZATION_ID=<optional organization id>
 ```
 
 If `GHOSTCRM_ORGANIZATION_ID` is omitted, the API key's default organization is used.
+
+## Read-only lead eligibility checks (review)
+
+The proposed `POST /api/lead-eligibility/check` endpoint accepts exactly
+`email` (required), `company` or `domain` (at least one required), and
+optional `phone`. Send JSON with a dedicated, active organization-bound
+credential whose `ApiKey.scopes` is exactly `["lead-eligibility:read"]`.
+Do not reuse the bootstrap/internal write key. That dedicated credential is
+rejected by all existing authenticated routes; the lookup does not touch
+credential usage metadata or business records.
+
+Responses contain only Boolean flags for a suppression, known company,
+known contact, known lead, and prior outbound outreach. Any match is a hold.
+`no_match_in_core` means no exact normalized match in this organization and
+does **not** approve outreach: historical/exported records, known clients,
+other suppression sources, prior messages, verified business identities,
+and approved sender details still need checking. Any non-200 response,
+invalid response or unavailable source also means hold.
+
+Provisioning a separate key and granting its secure use to the automation
+requires explicit approval and a secure deployment-time credential channel;
+never put a token in task text, logs, or a report. The review intentionally
+does not issue a credential, deploy, authorize outreach, or modify live data.
+The integration CI uses a disposable localhost PostgreSQL database exclusively.
