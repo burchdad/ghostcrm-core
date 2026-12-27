@@ -137,3 +137,13 @@ requires explicit approval and a secure deployment-time credential channel;
 never put a token in task text, logs, or a report. The review intentionally
 does not issue a credential, deploy, authorize outreach, or modify live data.
 The integration CI uses a disposable localhost PostgreSQL database exclusively.
+
+For a deployment where the administrator cannot safely insert an API key row,
+the same dedicated read-only route can use an explicitly provisioned SHA-256
+hex digest in `GHOSTCRM_ELIGIBILITY_KEY_HASH`. The raw random credential belongs
+only in the private connector's runtime secret storage. Core compares the
+digest in constant time, resolves the existing organization by the fixed
+`ghost-ai-solutions` slug without creating or changing records, and rejects the
+configured credential at **every legacy route**. A missing organization or
+invalid digest fails closed. Remove the configured digest to revoke the key.
+This is an administrator provisioning option, not an API for issuing tokens.

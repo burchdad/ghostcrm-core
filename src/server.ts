@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { URL } from "node:url";
 import { PrismaClient, type Lead, type Prisma } from "@prisma/client";
-import { ELIGIBILITY_PATH, handleEligibility, isEligibilityScoped } from "./lead-eligibility.js";
+import { ELIGIBILITY_PATH, handleEligibility, isEligibilityScoped, matchesConfiguredEligibilityHash } from "./lead-eligibility.js";
 import { findEligibilityMatches } from "./lead-eligibility-db.js";
 
 const prisma = new PrismaClient();
@@ -106,6 +106,8 @@ async function authenticate(req: IncomingMessage): Promise<AuthedContext | null>
   const token = getBearer(req);
   if (!token) return null;
   const tokenHash = hashToken(token);
+  // The hash-only eligibility credential cannot authenticate any legacy route.
+  if (matchesConfiguredEligibilityHash(tokenHash, process.env.GHOSTCRM_ELIGIBILITY_KEY_HASH || "")) return null;
   const bootstrapToken = process.env.GHOSTCRM_CORE_API_KEY || "";
 
   if (bootstrapToken && safeEqual(tokenHash, hashToken(bootstrapToken))) {
@@ -361,6 +363,15 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
         matches: (org, candidate) => findEligibilityMatches(prisma, org, candidate),
         limit: rateLimit,
         bootstrapToken: process.env.GHOSTCRM_CORE_API_KEY || "",
+        configuredHash: process.env.GHOSTCRM_ELIGIBILITY_KEY_HASH || "",
+        lookupConfiguredOrganization: async () => {
+          // Fixed organization scope; no caller-supplied slug and no creation/upsert.
+          const org = await prisma.organization.findUnique({
+            where: { slug: "ghost-ai-solutions" },
+            select: { id: true },
+          });
+          return org?.id || null;
+        },
         reply: json,
       });
     }

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { once } from "node:events";
-import { ELIGIBILITY_SCOPE, ELIGIBILITY_PATH, handleEligibility, hashEligibilityToken, isEligibilityScoped, normalizeCandidate, type MatchFlags } from "../src/lead-eligibility.js";
+import { ELIGIBILITY_SCOPE, ELIGIBILITY_PATH, handleEligibility, hashEligibilityToken, isEligibilityScoped, normalizeCandidate, matchesConfiguredEligibilityHash, type MatchFlags } from "../src/lead-eligibility.js";
 
 const key = "review-fixture-key-only-00000000000000000000";
 const bootstrap = "review-fixture-bootstrap-only-0000000000000000";
@@ -17,6 +17,10 @@ test("normalizes exact candidate identities and rejects injected organization an
   assert.equal(isEligibilityScoped([ELIGIBILITY_SCOPE]), true);
   assert.equal(isEligibilityScoped([ELIGIBILITY_SCOPE, "leads:write"]), true);
   assert.equal(isEligibilityScoped(["lead-command:sync"]), false);
+  const digest = hashEligibilityToken(key);
+  assert.equal(matchesConfiguredEligibilityHash(digest, digest), true);
+  assert.equal(matchesConfiguredEligibilityHash(digest, hashEligibilityToken(bootstrap)), false);
+  for (const invalid of ["", "bad", digest.toUpperCase(), "z".repeat(64)]) assert.equal(matchesConfiguredEligibilityHash(digest, invalid), false);
 });
 
 test("actual HTTP handler protects scope, fails closed, and returns only Boolean flags", async t => {
@@ -99,4 +103,38 @@ test("actual HTTP handler protects scope, fails closed, and returns only Boolean
   }
   limit = false;
   assert.equal((await post(key)).status, 429);
+});
+
+test("hash-only credential uses only fixed organization lookup; missing organization holds", async t => {
+  let organization: string | null = "ghost-fixture-org";
+  let matches = 0;
+  const server = http.createServer((req,res) => {
+    void handleEligibility(req, res, {
+      lookupKey: async () => { throw new Error("Configured credential must not inspect ApiKey table"); },
+      lookupConfiguredOrganization: async () => organization,
+      configuredHash: hashEligibilityToken(key),
+      matches: async (id) => {
+        assert.equal(id, "ghost-fixture-org");
+        matches++;
+        return negative;
+      },
+      limit: () => true, bootstrapToken: bootstrap,
+      reply: (r,status,body) => { r.writeHead(status,{"content-type":"application/json"}); r.end(JSON.stringify(body)); },
+    });
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(() => server.close());
+  const address=server.address();
+  assert.ok(address && typeof address === "object");
+  const url="http://127.0.0.1:"+address.port+ELIGIBILITY_PATH;
+  const check=(candidate: unknown=fixture) => fetch(url,{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+key},body:JSON.stringify(candidate)});
+  const ok=await check();
+  assert.equal(ok.status,200);
+  assert.equal((await ok.json()).outreachAuthorized,false);
+  assert.equal(matches,1);
+  assert.equal((await check({...fixture,organizationId:"another"})).status,400);
+  organization=null;
+  assert.equal((await check()).status,401);
+  assert.equal(matches,1);
 });
