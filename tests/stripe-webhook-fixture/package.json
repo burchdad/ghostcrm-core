@@ -1,0 +1,1 @@
+{"name":"ghostcrm-stripe-webhook-fixture","version":"0.0.0","private":true,"type":"module","dependencies":{"stripe":"23.4.0"}}
